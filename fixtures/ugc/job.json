@@ -1,0 +1,17 @@
+{
+  "contract": "aria.ugc.v1",
+  "job": {
+    "brand": "Northstar",
+    "brief_id": "BRF-220",
+    "orientation": "16:9",
+    "shots": [
+      "Hook 1A",
+      "#2 Open lid",
+      "3 Hero still",
+      "4 CTA"
+    ]
+  },
+  "clips_dir": "fixtures/ugc/clips",
+  "out_dir": "ugc-deliverables",
+  "roughcut": false
+}

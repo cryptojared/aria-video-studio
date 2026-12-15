@@ -7,7 +7,7 @@
 **The open-source AI video editor for founders, creators, and marketers.**
 Feed it a raw talking-head recording → get back a polished, captioned video **plus** vertical Shorts **plus** ready-to-post captions, hooks, and hashtags. No timeline. No menus. You talk, it edits.
 
-[Quick Start](#-quick-start-2-minutes) · [What it does](#-what-it-does) · [Make it yours](#-make-it-edit-like-you-tasteyaml) · [How it works](#-how-it-works) · [FAQ](#-faq)
+[Quick Start](#-quick-start-2-minutes) · [What it does](#-what-it-does) · [Make it yours](#-make-it-edit-like-you-tasteyaml) · [How it works](#-how-it-works) · [UGC pipeline](#ugc-delivery-pipeline) · [FAQ](#-faq)
 
 </div>
 
@@ -135,6 +135,139 @@ See [`references/`](references/) for the editing craft (B-roll routing, caption 
 ## 🤖 Posting (optional)
 
 The recommended way to post is **native upload** from the review page (better reach than API posts) — the page gives you copy-paste captions and a checklist. If you want true hands-off scheduling, [`ve_post.py`](scripts/ve_post.py) can push to **Buffer** or your own **Make/Zapier/n8n webhook** using *your* keys. It's off by default and never posts without `--confirm`.
+
+---
+
+## UGC delivery pipeline
+
+This is the slice `ugcmp_aria` calls when a creator turns in a brief: a brand, a brief id, an orientation (`9:16` or `16:9`), an ordered shot list (`Hook 1A`, `#2 Open lid`, …), and a folder of raw clips. It does not edit. It ingests, checks orientation, lays the clips into delivery folders, and can build a hooks-then-body rough cut for internal review.
+
+Each step is a deterministic script. JSON in, JSON out, no model calls. Same object on stdin/stdout, on `--in`/`--out`, and on `POST /api/ugc/*`. Contract id: **`aria.ugc.v1`**. Machine-readable copy: `GET /api/ugc/contract` or `python3 scripts/ugc_pipeline.py --contract`.
+
+| Step | Script | What it does |
+|---|---|---|
+| 1 | `scripts/ugc_ingest.py` | Match each clip to a shot by filename, then by folder order for leftovers. |
+| 2 | `scripts/ugc_orient.py` | ffprobe every match. Portrait is `9:16`, landscape is `16:9`, square is `1:1` and matches neither. |
+| 3 | `scripts/ugc_organize.py` | Copy into `talking-head/`, `b-roll/`, `stills/`. Write `checklist.json` (present / missing). |
+| 4 | `scripts/ugc_roughcut.py` | Optional. Hooks in brief order, then body, scaled to a preview canvas. |
+| all | `scripts/ugc_pipeline.py` | Runs 1–3, plus 4 when `"roughcut": true`. |
+
+Filename convention the matcher expects: **shot number + short phrase + version**. `1A Hook v2.mp4` matches shot `Hook 1A` (highest take wins; `v1` is listed as an alternate and not copied). `#2 Open lid` matches `2 Open lid v1.mp4`. A numbered clip is never used to fill a different shot. Files with no shot number fill leftover shots in filename order, at low confidence, and that match is **not** delivery-ready until someone confirms it. Set `role` (`hook`/`body`) and `kind` (`talking_head`/`broll`/`still`) on a shot object when the brief already knows them; otherwise they are inferred from the name (`hook` → talking head, `lid`/`unbox`/`b-roll` → B-roll, image or the word `still` → stills).
+
+Orientation mismatches are a blocker, including a landscape brief shot vertically. The process still writes the checklist, prints a banner on stderr, and exits **2**. Stdout stays pure JSON.
+
+```
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+ORIENTATION MISMATCH -- DO NOT DELIVER
+Brief BRF-220 (Northstar) requires 16:9.
+  1A Hook v2.mp4 is 9:16 (270x480) -- shot 'Hook 1A'
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+```
+
+The check is the axis (height vs width), not an exact 9:16 pixel ratio. A 4:5 portrait counts as `9:16`. Square matches neither brief.
+
+### Run it
+
+From the repo root, against the checked-in fixtures (one vertical take, one horizontal B-roll, one vertical still):
+
+```bash
+python3 scripts/ugc_pipeline.py --in fixtures/ugc/job.json --out result.json
+```
+
+Regenerate those clips with `python3 scripts/ugc_make_fixtures.py`. Tests:
+
+```bash
+python3 -m unittest discover -s tests -p "test_ugc*.py"
+```
+
+HTTP (same body, same JSON back). These routes are unauthenticated so an orchestrator on the host can call them; do not put them on the public internet as-is.
+
+| Status | Meaning |
+|---|---|
+| 200 | Step passed. Pipeline: `deliverable_ready` is true. |
+| 400 | Contract or tool error. See `errors[]`. |
+| 409 | Orientation mismatch. Body is still the full result. Do not deliver. |
+| 422 | Pipeline only: a shot is missing, or matched only by folder order. |
+
+```bash
+curl -s -X POST http://localhost:8080/api/ugc/run \
+  -H 'content-type: application/json' \
+  --data @fixtures/ugc/job.json
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | Step passed. Pipeline: every shot matched by filename or phrase, orientation ok. |
+| 1 | Contract or tool error. |
+| 2 | `ORIENTATION_MISMATCH`. Organize still ran. |
+| 3 | Pipeline only: missing shot or order-only match, orientation ok. |
+
+Paths in the request may be relative to the process cwd. Paths in the result are absolute.
+
+### Request
+
+```json
+{
+  "contract": "aria.ugc.v1",
+  "job": {
+    "brand": "Northstar",
+    "brief_id": "BRF-220",
+    "orientation": "16:9",
+    "shots": [
+      "Hook 1A",
+      {"name": "#2 Open lid", "role": "body", "kind": "broll"},
+      "3 Hero still",
+      "4 CTA"
+    ]
+  },
+  "clips_dir": "fixtures/ugc/clips",
+  "out_dir": "ugc-deliverables",
+  "roughcut": false
+}
+```
+
+`shots[]` is a string, or `{name, role?, kind?}`. `out_dir` is required for organize, roughcut, and the pipeline. `roughcut: true` adds the preview. Omit `contract` and it still accepts the object; a different contract id is an error.
+
+### Result
+
+Every step returns this envelope. Later steps add fields; they do not drop earlier ones, so the pipeline output is also a valid organize result.
+
+| Field | Meaning |
+|---|---|
+| `contract` | Always `aria.ugc.v1`. |
+| `step` | `ingest`, `orient`, `organize`, `roughcut`, or `pipeline`. |
+| `ok` | Step gate. Pipeline `ok` is `deliverable_ready`. |
+| `orientation_ok` | `false` when any matched clip's axis disagrees with the brief. |
+| `deliverable_ready` | Every shot matched (not by folder order) and `orientation_ok`. |
+| `banner` | The stderr text, or `null`. |
+| `flags[]` | Blockers. `code` is `ORIENTATION_MISMATCH`, `level` is `blocker`. Key off this. |
+| `matches[]` | One row per shot, in brief order. |
+| `unmatched_files[]` | Clips that belong to no shot. |
+| `warnings[]` | Alternates not copied, order matches, ignored non-media files. |
+| `errors[]` | Tool/contract failures. Empty on a mismatch; a mismatch is a flag, not an error. |
+| `checklist` | Present on organize and pipeline. Also written to `{out_dir}/{brief_id}/checklist.json`. |
+| `roughcut` | Present on the rough-cut step, and on the pipeline when requested. Otherwise `null` on the pipeline. |
+
+`matches[]` rows: `shot`, `shot_index`, `shot_id` (`1A`, `2`, …), `status` (`matched`/`missing`), `match_method` (`filename`/`phrase`/`order`/`null`), `confidence` (`high`/`medium`/`low`), `needs_review` (true for order matches), `file`, `filename`, `kind`, `role`, `alternates`, and after orient: `probe` `{width, height, duration, fps, has_audio, orientation}`, `orientation_ok`, `orientation_flag` (`OK`/`MISMATCH`/`SKIPPED`). After organize: `folder`, `deliverable`.
+
+Delivery tree:
+
+```
+ugc-deliverables/BRF-220/
+├── talking-head/01_hook-1a_v2.mp4
+├── b-roll/02_2-open-lid_v1.mp4
+├── stills/03_3-hero-still.png
+├── checklist.json
+└── roughcut.mp4          # only when roughcut is true
+```
+
+Preview canvas is `720x1280` for `9:16` and `1280x720` for `16:9`. Stills hold for 2 seconds. Source audio is kept when the clip has an audio track; stills are silent. A mismatched clip is still in the cut so review can see it, and the banner still says do not deliver.
+
+Chaining: pass a step's JSON straight into the next script. Orient, organize, and roughcut also accept the original request and run the earlier steps themselves.
+
+### Not in this slice
+
+Captions, color, filler cuts, and B-roll placement stay in the existing `scripts/ve_*.py` editor. This pipeline does not upload to a client, does not authenticate the HTTP routes, and does not treat an exact 4:5 vs 9:16 ratio as a mismatch. Kind/role on a string shot name is a keyword guess.
 
 ---
 
