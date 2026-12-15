@@ -32,7 +32,7 @@ from app.models.schemas import (
     Clip, ClipType, VideoGenerateRequest, VideoGenerateResponse,
     RenderJob, RenderStatus, RenderType
 )
-from app.routers import auth, projects, clips, render, subscription, webhooks
+from app.routers import auth, projects, clips, render, subscription, webhooks, ugc
 
 app = FastAPI(
     title="AriaVideo API",
@@ -70,6 +70,7 @@ app.include_router(clips.router, prefix="/api/clips", tags=["Clips"])
 app.include_router(render.router, prefix="/api/render", tags=["Render"])
 app.include_router(subscription.router, prefix="/api/subscription", tags=["Subscription"])
 app.include_router(webhooks.router, prefix="/api/webhooks", tags=["Webhooks"])
+app.include_router(ugc.router, prefix="/api/ugc", tags=["UGC Pipeline"])
 
 # ============== Health & Status ==============
 @app.get("/health")
@@ -80,7 +81,9 @@ async def health_check():
         "service": "AriaVideo",
         "version": "0.1.0",
         "aria_studio_path": ARIA_STUDIO_PATH,
-        "scripts_available": os.path.exists(ARIA_STUDIO_PATH)
+        "scripts_available": os.path.exists(ARIA_STUDIO_PATH),
+        "ugc_contract": "aria.ugc.v1",
+        "ugc_pipeline": True
     }
 
 @app.get("/")

@@ -58,8 +58,9 @@ def probe(path: str) -> dict:
         fps = 0.0
     ct = (vstream.get("color_transfer") or "").lower()
     is_hdr = ct in ("smpte2084", "arib-std-b67")
+    has_audio = any(s.get("codec_type") == "audio" for s in info.get("streams", []))
     return {"width": w, "height": h, "duration": dur, "fps": round(fps, 3),
-            "portrait": h > w, "hdr": is_hdr}
+            "portrait": h > w, "hdr": is_hdr, "has_audio": has_audio}
 
 
 TONEMAP = "zscale=t=linear:npl=100,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
